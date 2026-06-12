@@ -1,0 +1,605 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>초갓겜 로그라이크 슈터 v5.1 (핵앤슬래시 물량전)</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #111; color: white; font-family: 'Segoe UI', sans-serif; user-select: none; }
+        canvas { display: block; background-color: #1e1e24; }
+        #ui { position: absolute; top: 25px; left: 20px; font-size: 18px; font-weight: bold; pointer-events: none; text-shadow: 2px 2px 4px rgba(0,0,0,0.8); line-height: 1.6; z-index: 5; }
+        #health { color: #ff4757; font-size: 24px; }
+        #levelText { color: #f1c40f; }
+        #timeText { color: #00d2d3; }
+        #weaponList { color: #3498db; font-size: 14px; margin-top: 10px; max-width: 350px; line-height: 1.5; }
+        .max-level { color: #e84118; font-weight: 900; text-shadow: 0 0 5px #e84118; }
+        
+        #expContainer { position: absolute; top: 0; left: 0; width: 100%; height: 12px; background-color: #2c3e50; z-index: 4; }
+        #expBar { width: 0%; height: 100%; background-color: #2ecc71; transition: width 0.1s; }
+
+        .modal { display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background-color: rgba(15, 15, 20, 0.95); padding: 40px; border-radius: 15px; text-align: center; border: 2px solid; box-shadow: 0 0 30px rgba(0,0,0,0.7); z-index: 10; }
+        #gameOverScreen { border-color: #ff4757; }
+        #gameOverScreen h1 { color: #ff4757; margin-top: 0; font-size: 40px; }
+
+        #upgradeScreen { border-color: #f1c40f; width: 650px; }
+        #upgradeScreen h1 { color: #f1c40f; margin-top: 0; text-shadow: 0 0 10px #f1c40f; }
+        .upgrade-cards { display: flex; flex-direction: column; gap: 12px; margin-top: 20px; }
+        
+        .card { background-color: #22252a; border: 2px solid #34495e; border-radius: 8px; padding: 15px 20px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; transition: all 0.2s; text-align: left; }
+        .card:hover { transform: translateX(10px); background-color: #2c313c; border-color: #f1c40f; box-shadow: 0 0 15px rgba(241, 196, 15, 0.3); }
+        .card.evolution-card { border-color: #e84118; background-color: #3d1b1b; }
+        .card.evolution-card:hover { border-color: #ff0000; box-shadow: 0 0 20px rgba(232, 65, 24, 0.5); }
+        .card-info h3 { margin: 0 0 5px 0; color: #fff; font-size: 18px; }
+        .card-info p { margin: 0; font-size: 14px; color: #a4b0be; }
+        .card-type { font-size: 12px; padding: 4px 8px; border-radius: 4px; font-weight: bold; white-space: nowrap; margin-left: 10px; }
+        .type-weapon { background-color: #2980b9; color: white; }
+        .type-stats { background-color: #27ae60; color: white; }
+        .type-evolution { background-color: #c23616; color: white; }
+
+        button.restart-btn { padding: 12px 25px; font-size: 18px; background-color: #ff4757; color: white; border: none; border-radius: 5px; cursor: pointer; font-weight: bold; margin-top: 20px; }
+        button.restart-btn:hover { background-color: #ff6b81; }
+    </style>
+</head>
+<body>
+
+    <div id="expContainer"><div id="expBar"></div></div>
+
+    <div id="ui">
+        ❤️ 체력: <span id="health">5</span> / 5<br>
+        ⭐ 레벨: <span id="levelText">1</span><br>
+        💀 처치: <span id="score">0</span><br>
+        ⏱️ 생존: <span id="timeText">00:00</span>
+        <div id="weaponList">장착 무기:<br>🔫권총(Lv.1)</div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="upgradeScreen" class="modal">
+        <h1>LEVEL UP!</h1>
+        <p>무기를 강화하세요. (최대 레벨 도달 시 궁극기 진화)</p>
+        <div class="upgrade-cards" id="upgradeOptions"></div>
+    </div>
+
+    <div id="gameOverScreen" class="modal">
+        <h1>YOU DIED</h1>
+        <p>생존 시간: <span id="finalTime">00:00</span></p>
+        <p>최종 레벨: <span id="finalLevel">1</span></p>
+        <p>처치한 적: <span id="finalScore">0</span></p>
+        <button class="restart-btn" onclick="initGame()">다시 도전</button>
+    </div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+
+    function resizeCanvas() { canvas.width = window.innerWidth; canvas.height = window.innerHeight; }
+    window.addEventListener('resize', resizeCanvas);
+    resizeCanvas();
+
+    let animationId, spawnInterval;
+    let isPaused = false;
+    let score = 0, gameStartTime = 0, formattedTime = "00:00";
+
+    let playerStats = {
+        maxHealth: 5, health: 5, speed: 5.5, level: 1, exp: 0, expNeeded: 8, // 빠른 초반 스노우볼을 위해 필요한 경험치 하향
+        gunLevel: 1, lightningLevel: 0, orbitLevel: 0, spikeLevel: 0, laserLevel: 0, poisonLevel: 0
+    };
+
+    let player = { x: 0, y: 0, radius: 14 }; 
+    let camera = { x: 0, y: 0 }; 
+
+    let keys = { w: false, a: false, s: false, d: false, ArrowUp: false, ArrowLeft: false, ArrowDown: false, ArrowRight: false };
+
+    let lastGunFire = 0, lastLightningFire = 0, lastLaserFire = 0, lastPoisonDrop = 0, orbitAngle = 0;
+    
+    let projectiles = [], enemyProjectiles = [], enemies = [], expGems = [], visualEffects = [], poisonPuddles = [];
+
+    const TILE_SIZE = 64; 
+
+    window.addEventListener('keydown', (e) => { if(keys.hasOwnProperty(e.key)) keys[e.key] = true; });
+    window.addEventListener('keyup', (e) => { if(keys.hasOwnProperty(e.key)) keys[e.key] = false; });
+
+    function drawVisualBackground() {
+        ctx.fillStyle = '#1e1e24'; 
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        ctx.strokeStyle = '#2c2c34'; 
+        ctx.lineWidth = 1;
+
+        const startCol = Math.floor(camera.x / TILE_SIZE) - 1;
+        const endCol = Math.ceil((camera.x + canvas.width) / TILE_SIZE) + 1;
+        const startRow = Math.floor(camera.y / TILE_SIZE) - 1;
+        const endRow = Math.ceil((camera.y + canvas.height) / TILE_SIZE) + 1;
+
+        for (let r = startRow; r <= endRow; r++) {
+            for (let c = startCol; c <= endCol; c++) {
+                const worldX = c * TILE_SIZE;
+                const worldY = r * TILE_SIZE;
+                const screenX = worldX - camera.x;
+                const screenY = worldY - camera.y;
+
+                ctx.strokeRect(screenX, screenY, TILE_SIZE, TILE_SIZE);
+
+                const hash = Math.abs((r * 31 + c * 17)) % 13;
+                if (hash === 0) { 
+                    ctx.fillStyle = 'rgba(0, 0, 0, 0.15)';
+                    ctx.beginPath(); ctx.arc(screenX + TILE_SIZE/2, screenY + TILE_SIZE/2, 4, 0, Math.PI * 2); ctx.fill();
+                } else if (hash === 5) {
+                    ctx.fillStyle = '#22222a';
+                    ctx.fillRect(screenX + 2, screenY + 2, TILE_SIZE - 4, TILE_SIZE - 4);
+                } else if (hash === 9) {
+                     ctx.beginPath(); ctx.moveTo(screenX + 12, screenY + 12); ctx.lineTo(screenX + TILE_SIZE - 12, screenY + TILE_SIZE - 12); ctx.stroke();
+                }
+            }
+        }
+    }
+
+    function updatePlayer() {
+        if (keys.w || keys.ArrowUp) player.y -= playerStats.speed;
+        if (keys.s || keys.ArrowDown) player.y += playerStats.speed;
+        if (keys.a || keys.ArrowLeft) player.x -= playerStats.speed;
+        if (keys.d || keys.ArrowRight) player.x += playerStats.speed;
+        
+        camera.x = player.x - canvas.width / 2;
+        camera.y = player.y - canvas.height / 2;
+
+        ctx.beginPath(); ctx.arc(player.x - camera.x, player.y - camera.y, player.radius, 0, Math.PI * 2);
+        ctx.fillStyle = '#3498db'; ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = '#2980b9'; ctx.stroke();
+    }
+
+    class Projectile {
+        constructor(x, y, radius, color, velocity, pierce = 0, damage = 1) {
+            this.x = x; this.y = y; this.radius = radius; this.color = color; 
+            this.velocity = velocity; this.pierce = pierce; this.damage = damage;
+            this.hitEnemies = new Set();
+        }
+        draw() {
+            ctx.beginPath(); ctx.arc(this.x - camera.x, this.y - camera.y, this.radius, 0, Math.PI * 2);
+            ctx.fillStyle = this.color; ctx.fill(); 
+        }
+        update() { this.x += this.velocity.x; this.y += this.velocity.y; this.draw(); }
+    }
+
+    class PoisonPuddle {
+        constructor(x, y, radius, duration, isEvolved = false) {
+            this.x = x; this.y = y; this.radius = radius; this.duration = duration; this.isEvolved = isEvolved;
+        }
+        draw() {
+            ctx.beginPath(); ctx.arc(this.x - camera.x, this.y - camera.y, this.radius, 0, Math.PI * 2);
+            ctx.fillStyle = this.isEvolved ? `rgba(142, 68, 173, ${Math.min(0.4, this.duration / 100)})` : `rgba(46, 204, 113, ${Math.min(0.3, this.duration / 100)})`;
+            ctx.fill();
+        }
+        update() { this.duration--; this.draw(); }
+    }
+
+    class Enemy {
+        constructor(x, y, type, isElite = false) {
+            this.x = x; this.y = y; this.type = type; this.isElite = isElite;
+            this.id = Math.random().toString(36).substr(2, 9);
+            
+            if (type === 'melee') {
+                this.radius = 12; this.color = '#e74c3c'; 
+                this.speed = Math.random() * 1.5 + 2.0; this.health = 1 + Math.floor(playerStats.level / 3.5);
+            } else {
+                this.radius = 14; this.color = '#9b59b6'; 
+                this.speed = Math.random() * 0.8 + 1.4; this.health = 1 + Math.floor(playerStats.level / 4.5);
+                this.lastShotTime = Date.now() + Math.random() * 1200; this.shootCooldown = 1800;
+            }
+
+            if (this.isElite) { this.radius *= 1.7; this.health *= 5; this.speed *= 1.15; this.color = '#f39c12'; }
+        }
+        draw() {
+            ctx.beginPath(); ctx.arc(this.x - camera.x, this.y - camera.y, this.radius, 0, Math.PI * 2);
+            ctx.fillStyle = this.color; ctx.fill();
+            if(this.type === 'ranged' && !this.isElite) { ctx.beginPath(); ctx.arc(this.x - camera.x, this.y - camera.y, 4, 0, Math.PI * 2); ctx.fillStyle = '#fff'; ctx.fill(); }
+            if(this.isElite) { ctx.lineWidth = 3; ctx.strokeStyle = '#fff'; ctx.stroke(); }
+        }
+        update() {
+            const dist = Math.hypot(player.x - this.x, player.y - this.y);
+            const angle = Math.atan2(player.y - this.y, player.x - this.x);
+
+            if (this.type === 'melee' || this.isElite) {
+                this.x += Math.cos(angle) * this.speed; this.y += Math.sin(angle) * this.speed;
+            } else {
+                if (dist > 280) { this.x += Math.cos(angle) * this.speed; this.y += Math.sin(angle) * this.speed; } 
+                else if (dist < 180) { this.x -= Math.cos(angle) * this.speed; this.y -= Math.sin(angle) * this.speed; }
+                
+                const now = Date.now();
+                if (now - this.lastShotTime > this.shootCooldown) {
+                    const pAngle = Math.atan2(player.y - this.y, player.x - this.x);
+                    enemyProjectiles.push(new Projectile(this.x, this.y, 6, '#9b59b6', { x: Math.cos(pAngle)*5.5, y: Math.sin(pAngle)*5.5 }));
+                    this.lastShotTime = now;
+                }
+            }
+            this.draw();
+        }
+    }
+
+    class ExpGem {
+        constructor(x, y, value = 2, color = '#2ecc71') { this.x = x; this.y = y; this.radius = value > 2 ? 8 : 5; this.value = value; this.color = color; }
+        draw() { ctx.beginPath(); ctx.arc(this.x - camera.x, this.y - camera.y, this.radius, 0, Math.PI * 2); ctx.fillStyle = this.color; ctx.fill(); }
+    }
+
+    function getClosestEnemies(count) {
+        let sorted = enemies.map(e => ({ enemy: e, dist: Math.hypot(player.x - e.x, player.y - e.y) }));
+        sorted.sort((a, b) => a.dist - b.dist);
+        return sorted.slice(0, count).map(item => item.enemy);
+    }
+
+    // --- 무기 작동 시스템 ---
+    function runWeapons() {
+        const now = Date.now();
+
+        // 1. 기본 권총 -> 지옥불 기관총
+        let gunDelay = playerStats.gunLevel >= 5 ? 110 : Math.max(220, 800 - playerStats.gunLevel * 130);
+        if (playerStats.gunLevel > 0 && now - lastGunFire > gunDelay) {
+            const targets = getClosestEnemies(1);
+            if (targets.length > 0) {
+                const angle = Math.atan2(targets[0].y - player.y, targets[0].x - player.x);
+                let count = 1; let color = '#f1c40f'; let speed = 9;
+                
+                if (playerStats.gunLevel === 5) { count = 5; color = '#e84118'; speed = 13; } 
+                else if (playerStats.gunLevel >= 4) count = 4;
+                else if (playerStats.gunLevel >= 2) count = 2;
+
+                for(let i=0; i<count; i++) {
+                    const offset = count === 1 ? 0 : (i - (count - 1) / 2) * 0.15;
+                    projectiles.push(new Projectile(player.x, player.y, 5, color, { x: Math.cos(angle + offset)*speed, y: Math.sin(angle + offset)*speed }));
+                }
+                lastGunFire = now;
+            }
+        }
+
+        // 2. 체인 라이트닝 -> 심판의 벼락
+        let lightDelay = playerStats.lightningLevel >= 5 ? 900 : Math.max(600, 2000 - playerStats.lightningLevel * 250);
+        if (playerStats.lightningLevel > 0 && now - lastLightningFire > lightDelay) {
+            const isEvolved = playerStats.lightningLevel === 5;
+            const maxChain = isEvolved ? 15 : 2 + playerStats.lightningLevel;
+            const chainTargets = getClosestEnemies(maxChain);
+            if (chainTargets.length > 0) {
+                let startX = player.x; let startY = player.y;
+                const lightColor = isEvolved ? '#ff4757' : '#00d2d3';
+                chainTargets.forEach((target) => {
+                    visualEffects.push({ type: 'lightning', x1: startX, y1: startY, x2: target.x, y2: target.y, duration: 10, color: lightColor });
+                    target.health -= isEvolved ? 5 : 2.5; 
+                    startX = target.x; startY = target.y; 
+                });
+                lastLightningFire = now;
+            }
+        }
+
+        // 3. 관통 레이저 -> 십자 절단 레이저
+        let laserDelay = playerStats.laserLevel >= 5 ? 1100 : Math.max(800, 2400 - playerStats.laserLevel * 350);
+        if (playerStats.laserLevel > 0 && now - lastLaserFire > laserDelay) {
+            const targets = getClosestEnemies(1);
+            if (targets.length > 0) {
+                const angle = Math.atan2(targets[0].y - player.y, targets[0].x - player.x);
+                const isEvolved = playerStats.laserLevel === 5;
+                const pierceCount = isEvolved ? 999 : 2 + playerStats.laserLevel;
+                const size = isEvolved ? 12 : 8;
+                const lColor = isEvolved ? '#e056fd' : '#00a8ff';
+
+                if (isEvolved) {
+                    for(let i=0; i<4; i++) {
+                        const crossAngle = angle + (i * Math.PI/2);
+                        projectiles.push(new Projectile(player.x, player.y, size, lColor, { x: Math.cos(crossAngle)*18, y: Math.sin(crossAngle)*18 }, pierceCount, 4));
+                    }
+                } else {
+                    projectiles.push(new Projectile(player.x, player.y, size, lColor, { x: Math.cos(angle)*15, y: Math.sin(angle)*15 }, pierceCount, 2));
+                }
+                lastLaserFire = now;
+            }
+        }
+
+        // 4. 맹독 장판 -> 맹독 늪지대
+        let poisonDelay = playerStats.poisonLevel >= 5 ? 900 : Math.max(600, 1600 - playerStats.poisonLevel * 180);
+        if (playerStats.poisonLevel > 0 && now - lastPoisonDrop > poisonDelay) {
+            const isEvolved = playerStats.poisonLevel === 5;
+            const radius = isEvolved ? 75 : 35 + (playerStats.poisonLevel * 6);
+            
+            if (isEvolved) {
+                for(let i=0; i<3; i++) {
+                    const px = player.x + (Math.random() - 0.5) * 120;
+                    const py = player.y + (Math.random() - 0.5) * 120;
+                    poisonPuddles.push(new PoisonPuddle(px, py, radius, 160, true));
+                }
+            } else {
+                poisonPuddles.push(new PoisonPuddle(player.x, player.y, radius, 120));
+            }
+            lastPoisonDrop = now;
+        }
+
+        // 5. 궤도 칼날 -> 피의 소용돌이
+        if (playerStats.orbitLevel > 0) {
+            const isEvolved = playerStats.orbitLevel === 5;
+            orbitAngle += isEvolved ? 0.09 : 0.04 + (playerStats.orbitLevel * 0.007);
+            const bladeCount = isEvolved ? 8 : Math.min(4, playerStats.orbitLevel);
+            const orbitRadius = isEvolved ? 110 : 70 + (playerStats.orbitLevel * 5);
+
+            for (let i = 0; i < bladeCount; i++) {
+                const finalAngle = orbitAngle + (i * (Math.PI * 2 / bladeCount));
+                const bladeX = player.x + Math.cos(finalAngle) * orbitRadius;
+                const bladeY = player.y + Math.sin(finalAngle) * orbitRadius;
+
+                ctx.beginPath(); ctx.arc(bladeX - camera.x, bladeY - camera.y, isEvolved ? 12 : 8, 0, Math.PI * 2);
+                ctx.fillStyle = isEvolved ? '#c0392b' : '#e67e22'; ctx.fill();
+                ctx.lineWidth = 2; ctx.strokeStyle = isEvolved ? '#ff0000' : '#d35400'; ctx.stroke();
+
+                enemies.forEach(enemy => {
+                    if (Math.hypot(bladeX - enemy.x, bladeY - enemy.y) < enemy.radius + 8) {
+                        enemy.health -= isEvolved ? 0.35 : 0.18; 
+                    }
+                });
+            }
+        }
+    }
+
+    function triggerSpikeExplosion() {
+        if (playerStats.spikeLevel === 0) return;
+        const isEvolved = playerStats.spikeLevel === 5;
+        const spikeCount = isEvolved ? 16 : 6 + (playerStats.spikeLevel * 2);
+        for (let i = 0; i < spikeCount; i++) {
+            const angle = (i / spikeCount) * Math.PI * 2;
+            const speed = isEvolved ? 10 : 6;
+            projectiles.push(new Projectile(player.x, player.y, isEvolved? 9 : 7, isEvolved? '#8e44ad':'#e74c3c', { x: Math.cos(angle)*speed, y: Math.sin(angle)*speed }, isEvolved? 5 : 1, isEvolved? 4 : 2));
+        }
+    }
+
+    // --- [무기 및 리스폰 극대화 개조] 사방 폭발 스폰 시스템 ---
+    function spawnEnemies() {
+        // 기본 젠 속도 단축 (최고 속도 리스폰 연산 적용)
+        spawnInterval = setInterval(() => {
+            if(isPaused) return;
+
+            const surviveTime = (Date.now() - gameStartTime) / 1000;
+            
+            // [물량 UP] 기본 한 번에 생성되는 몹 무리 수 정의 (시간이 지날수록 다중 스폰)
+            let spawnCount = 1;
+            if (surviveTime > 40) spawnCount = 3;
+            else if (surviveTime > 15) spawnCount = 2;
+
+            for(let k = 0; k < spawnCount; k++) {
+                const spawnAngle = Math.random() * Math.PI * 2;
+                // 화면 바로 밖 크기 계산
+                const spawnDistance = Math.max(canvas.width, canvas.height) / 1.5 + Math.random() * 80;
+
+                const enemyWorldX = player.x + Math.cos(spawnAngle) * spawnDistance;
+                const enemyWorldY = player.y + Math.sin(spawnAngle) * spawnDistance;
+
+                // 엘리트 몹 등장 시간 조정 (25초 -> 15초로 대폭 단축) 및 최대 확률 증가
+                let isElite = false;
+                if (surviveTime > 15) {
+                    const eliteChance = Math.min(0.40, 0.08 + (surviveTime / 250)); 
+                    if (Math.random() < eliteChance) isElite = true;
+                }
+
+                const type = Math.random() < 0.35 ? 'ranged' : 'melee';
+                enemies.push(new Enemy(enemyWorldX, enemyWorldY, type, isElite));
+            }
+
+        }, Math.max(70, 350 - (playerStats.level * 25))); // 젠 주기 단축 (기존 최대 800ms -> 시작부터 350ms 초고속 스폰)
+    }
+
+    // --- 강화 및 최종 진화 ---
+    const upgradePool = [
+        { id: 'gun', title: "🔫 권총", desc: "연사 속도/발사 수 증가.", evoDesc: "지옥불 기관총: 엄청난 속도로 5발 난사", type: 'weapon' },
+        { id: 'lightning', title: "⚡ 라이트닝", desc: "연쇄 번개 방출.", evoDesc: "심판의 벼락: 붉은 번개로 화면 전체 폭격", type: 'weapon' },
+        { id: 'laser', title: "💫 레이저", desc: "관통형 레이저.", evoDesc: "십자 절단: 사방으로 무한 관통 레이저 발사", type: 'weapon' },
+        { id: 'poison', title: "☢️ 독장판", desc: "도트 데미지 웅덩이.", evoDesc: "맹독 늪지대: 거대한 맹독 지대 3개 생성", type: 'weapon' },
+        { id: 'orbit', title: "⚔️ 궤도 칼날", desc: "회전하는 방어 칼날.", evoDesc: "피의 소용돌이: 8개의 거대 핏빛 칼날 소환", type: 'weapon' },
+        { id: 'spike', title: "🛡️ 가시 폭발", desc: "피격 시 가시 방출.", evoDesc: "고슴도치 철갑: 피격 시 16발의 거대 가시 방출", type: 'weapon' },
+        { id: 'speed', title: "👟 발걸음", desc: "이동 속도 증가.", type: 'stats' },
+        { id: 'heal', title: "💖 응급 처치", desc: "체력 3 회복.", type: 'stats' }
+    ];
+
+    function levelUp() {
+        isPaused = true;
+        playerStats.level++;
+        playerStats.exp -= playerStats.expNeeded;
+        playerStats.expNeeded = Math.floor(playerStats.expNeeded * 1.3);
+        
+        document.getElementById('levelText').innerText = playerStats.level;
+        document.getElementById('expBar').style.width = '0%';
+
+        const availableUpgrades = upgradePool.filter(upg => {
+            if (upg.type === 'weapon') return (playerStats[`${upg.id}Level`] || 0) < 5;
+            return true;
+        });
+
+        const shuffled = availableUpgrades.sort(() => 0.5 - Math.random());
+        const selections = shuffled.slice(0, 3);
+        const container = document.getElementById('upgradeOptions');
+        container.innerHTML = '';
+
+        selections.forEach(upg => {
+            const card = document.createElement('div');
+            let currentLv = playerStats[`${upg.id}Level`] || 0;
+            let isEvolution = (upg.type === 'weapon' && currentLv === 4);
+            
+            card.className = `card ${isEvolution ? 'evolution-card' : ''}`;
+            
+            let lvText = ""; let displayDesc = upg.desc;
+            if (upg.type === 'weapon') {
+                if (currentLv === 0) lvText = " <span style='color:#2ecc71'>[신규]</span>";
+                else if (isEvolution) { lvText = " <span style='color:#f1c40f'>[⭐최종 진화]</span>"; displayDesc = upg.evoDesc; }
+                else lvText = ` [Lv.${currentLv} ➔ Lv.${currentLv+1}]`;
+            }
+
+            let typeSpan = upg.type === 'weapon' ? (isEvolution ? '<span class="card-type type-evolution">궁극기</span>' : '<span class="card-type type-weapon">무기</span>') : '<span class="card-type type-stats">스탯</span>';
+
+            card.innerHTML = `
+                <div class="card-info">
+                    <h3>${upg.title}${lvText}</h3>
+                    <p>${displayDesc}</p>
+                </div>
+                ${typeSpan}
+            `;
+            card.onclick = () => applyUpgrade(upg.id);
+            container.appendChild(card);
+        });
+        document.getElementById('upgradeScreen').style.display = 'block';
+    }
+
+    function applyUpgrade(id) {
+        if (['gun', 'lightning', 'orbit', 'spike', 'laser', 'poison'].includes(id)) {
+            playerStats[`${id}Level`]++;
+        }
+        if (id === 'speed') playerStats.speed += 0.6;
+        if (id === 'heal') playerStats.health = Math.min(playerStats.maxHealth, playerStats.health + 3);
+
+        updateUI();
+        document.getElementById('upgradeScreen').style.display = 'none';
+        isPaused = false;
+        if(playerStats.exp >= playerStats.expNeeded) levelUp();
+    }
+
+    function updateUI() {
+        document.getElementById('health').innerText = playerStats.health;
+        let listText = "장착 무기:<br>";
+        
+        const wpns = [
+            { id: 'gun', n: '🔫기관총', maxN: '🔥지옥불 기관총' },
+            { id: 'lightning', n: '⚡번개', maxN: '💥심판의 벼락' },
+            { id: 'laser', n: '💫레이저', maxN: '❌십자 절단' },
+            { id: 'poison', n: '☢️독장판', maxN: '☠️맹독 늪지대' },
+            { id: 'orbit', n: '⚔️궤도칼', maxN: '🩸피의 소용돌이' },
+            { id: 'spike', n: '🛡️가시', maxN: '🦔고슴도치' }
+        ];
+
+        wpns.forEach(w => {
+            const lv = playerStats[`${w.id}Level`];
+            if (lv > 0) {
+                if (lv === 5) listText += `<span class='max-level'>${w.maxN}(MAX)</span><br>`;
+                else listText += `${w.n}(Lv.${lv})<br>`;
+            }
+        });
+        document.getElementById('weaponList').innerHTML = listText;
+    }
+
+    function endGame() {
+        isPaused = true; clearInterval(spawnInterval);
+        document.getElementById('gameOverScreen').style.display = 'block';
+        document.getElementById('finalTime').innerText = formattedTime;
+        document.getElementById('finalLevel').innerText = playerStats.level;
+        document.getElementById('finalScore').innerText = score;
+    }
+
+    // --- 메인 루프 ---
+    function animate() {
+        animationId = requestAnimationFrame(animate);
+        if(isPaused) return;
+
+        const diff = Math.floor((Date.now() - gameStartTime) / 1000);
+        formattedTime = `${String(Math.floor(diff / 60)).padStart(2, '0')}:${String(diff % 60).padStart(2, '0')}`;
+        document.getElementById('timeText').innerText = formattedTime;
+
+        drawVisualBackground();
+
+        ctx.fillStyle = 'rgba(30, 30, 36, 0.25)'; 
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        updatePlayer();
+        runWeapons();       
+
+        // 독 장판
+        poisonPuddles.forEach((puddle, idx) => {
+            puddle.update();
+            if (puddle.duration <= 0) { poisonPuddles.splice(idx, 1); return; }
+            enemies.forEach(enemy => {
+                if (Math.hypot(puddle.x - enemy.x, puddle.y - enemy.y) < puddle.radius) {
+                    enemy.health -= puddle.isEvolved ? 0.2 : 0.07; 
+                }
+            });
+        });
+        
+        // 이펙트 (번개)
+        visualEffects.forEach((eff, index) => {
+            if (eff.type === 'lightning') {
+                ctx.beginPath(); 
+                ctx.moveTo(eff.x1 - camera.x, eff.y1 - camera.y); 
+                ctx.lineTo(eff.x2 - camera.x, eff.y2 - camera.y);
+                ctx.strokeStyle = eff.color; ctx.lineWidth = 4; ctx.stroke(); 
+            }
+            eff.duration--;
+            if (eff.duration <= 0) visualEffects.splice(index, 1);
+        });
+
+        // 경험치 보석
+        expGems.forEach((gem, idx) => {
+            const dist = Math.hypot(player.x - gem.x, player.y - gem.y);
+            if (dist < 180) { gem.x += (player.x - gem.x) * 0.12; gem.y += (player.y - gem.y) * 0.12; } // 자석 흡입력 상향
+            gem.draw();
+            if (dist < player.radius + gem.radius) {
+                expGems.splice(idx, 1); playerStats.exp += gem.value;
+                document.getElementById('expBar').style.width = Math.min((playerStats.exp / playerStats.expNeeded)*100, 100) + '%';
+                if (playerStats.exp >= playerStats.expNeeded) levelUp();
+            }
+        });
+
+        // 플레이어 발사체
+        projectiles.forEach((proj, pIdx) => {
+            proj.update();
+            if(Math.hypot(player.x - proj.x, player.y - proj.y) > 2000) { projectiles.splice(pIdx, 1); return; }
+            
+            enemies.forEach((enemy, eIdx) => {
+                if (!proj.hitEnemies.has(enemy.id) && Math.hypot(proj.x - enemy.x, proj.y - enemy.y) < enemy.radius + proj.radius) {
+                    enemy.health -= proj.damage;
+                    proj.hitEnemies.add(enemy.id); 
+                    if (proj.pierce > 0) proj.pierce--; else projectiles.splice(pIdx, 1);
+                    
+                    if(enemy.health <= 0) {
+                        expGems.push(new ExpGem(enemy.x, enemy.y, enemy.isElite ? 10 : 2, enemy.isElite ? '#f1c40f' : '#2ecc71'));
+                        enemies.splice(eIdx, 1); score++; document.getElementById('score').innerText = score;
+                    }
+                }
+            });
+        });
+
+        // 적군 발사체
+        enemyProjectiles.forEach((eProj, epIdx) => {
+            eProj.update();
+            if(Math.hypot(player.x - eProj.x, player.y - eProj.y) > 2000) { enemyProjectiles.splice(epIdx, 1); return; }
+            if(Math.hypot(eProj.x - player.x, eProj.y - player.y) < player.radius + eProj.radius) {
+                enemyProjectiles.splice(epIdx, 1);
+                playerStats.health -= 1; updateUI(); triggerSpikeExplosion(); 
+                if(playerStats.health <= 0) endGame();
+            }
+        });
+
+        // 적
+        enemies.forEach((enemy, eIdx) => {
+            enemy.update();
+            if (Math.hypot(player.x - enemy.x, player.y - enemy.y) < player.radius + enemy.radius) {
+                if(!enemy.isElite) enemies.splice(eIdx, 1);
+                playerStats.health -= 1; updateUI(); triggerSpikeExplosion(); 
+                player.x += (player.x - enemy.x) * 0.1; player.y += (player.y - enemy.y) * 0.1;
+                if(playerStats.health <= 0) endGame();
+            }
+        });
+    }
+
+    function initGame() {
+        player = { x: 0, y: 0, radius: 14 };
+        camera = { x: -canvas.width/2, y: -canvas.height/2 };
+
+        playerStats = { maxHealth: 5, health: 5, speed: 5.5, level: 1, exp: 0, expNeeded: 8, gunLevel: 1, lightningLevel: 0, orbitLevel: 0, spikeLevel: 0, laserLevel: 0, poisonLevel: 0 };
+        projectiles = []; enemyProjectiles = []; enemies = []; expGems = []; visualEffects = []; poisonPuddles = [];
+        score = 0; isPaused = false; gameStartTime = Date.now();
+        
+        document.getElementById('score').innerText = score;
+        document.getElementById('levelText').innerText = playerStats.level;
+        document.getElementById('expBar').style.width = '0%';
+        updateUI();
+        
+        document.getElementById('gameOverScreen').style.display = 'none';
+        document.getElementById('upgradeScreen').style.display = 'none';
+
+        clearInterval(spawnInterval); spawnEnemies();
+        if(animationId) cancelAnimationFrame(animationId);
+        animate();
+    }
+
+    initGame();
+</script>
+</body>
+</html>
